@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "ironsidexxvi.tiled-fullscreen",
+  "name": "Tiled Fullscreen",
+  "version": "1.0.0",
+  "author": "IronsideXXVI",
+  "license": "MIT",
+  "description": "Keep app-initiated fullscreen (like videos) inside its current tile while controlling tile fullscreen independently with Super+F and 4-finger swipe down",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}

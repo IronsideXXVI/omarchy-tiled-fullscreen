@@ -1,0 +1,127 @@
+#!/bin/bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_SOURCE="$SCRIPT_DIR/../hypr/tiled-fullscreen.lua"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+TOGGLES_DIR="$STATE_HOME/omarchy/toggles/hypr"
+TARGET_FILE="$TOGGLES_DIR/ironsidexxvi-tiled-fullscreen.lua"
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/ironsidexxvi-tiled-fullscreen.lock"
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: sync-hypr-toggle <sync|remove|status> [source-lua]
+USAGE
+}
+
+reload_hyprland() {
+  if [[ "${OMARCHY_TILED_FULLSCREEN_NO_RELOAD:-0}" == "1" ]]; then
+    return 0
+  fi
+
+  if command -v omarchy-hyprland-reload-guard >/dev/null 2>&1 && omarchy-hyprland-reload-guard paused >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if command -v omarchy-restart-hyprctl >/dev/null 2>&1; then
+    OMARCHY_RELOAD_SKIP_REPLACED=1 omarchy-restart-hyprctl >/dev/null 2>&1 || true
+  elif command -v hyprctl >/dev/null 2>&1; then
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+}
+
+with_lock() {
+  mkdir -p "$(dirname "$LOCK_FILE")"
+  exec 9>"$LOCK_FILE"
+  flock 9
+}
+
+cmd_sync() {
+  local source_file="${1:-$DEFAULT_SOURCE}"
+  if [[ ! -f "$source_file" ]]; then
+    echo "sync-hypr-toggle: source Lua file not found: $source_file" >&2
+    exit 1
+  fi
+
+  with_lock
+  mkdir -p "$TOGGLES_DIR"
+
+  # Omarchy's require_all.lua intentionally skips symlinks (`! -L`), so the
+  # installed toggle must always be a regular file.
+  if [[ -f "$TARGET_FILE" && ! -L "$TARGET_FILE" ]] && cmp -s "$source_file" "$TARGET_FILE"; then
+    echo "unchanged"
+    return 0
+  fi
+
+  local action="installed"
+  if [[ -e "$TARGET_FILE" || -L "$TARGET_FILE" ]]; then
+    action="updated"
+  fi
+
+  # Temporary file does not end in .lua so a concurrent reload never reads it.
+  local tmp_file
+  tmp_file="$(mktemp "$TOGGLES_DIR/.ironsidexxvi-tiled-fullscreen.tmp.XXXXXX")"
+  trap 'rm -f "${tmp_file:-}"' EXIT
+
+  cp "$source_file" "$tmp_file"
+  chmod 0644 "$tmp_file"
+  mv -f "$tmp_file" "$TARGET_FILE"
+  trap - EXIT
+
+  reload_hyprland
+  echo "$action"
+}
+
+cmd_remove() {
+  with_lock
+
+  if [[ -e "$TARGET_FILE" || -L "$TARGET_FILE" ]]; then
+    rm -f "$TARGET_FILE"
+    reload_hyprland
+    echo "removed"
+  else
+    echo "absent"
+  fi
+}
+
+cmd_status() {
+  local source_file="${1:-$DEFAULT_SOURCE}"
+  local active="false"
+  local in_sync="false"
+
+  if [[ -f "$TARGET_FILE" && ! -L "$TARGET_FILE" ]]; then
+    active="true"
+    if [[ -f "$source_file" ]] && cmp -s "$source_file" "$TARGET_FILE"; then
+      in_sync="true"
+    fi
+  fi
+
+  jq -cn \
+    --argjson active "$active" \
+    --argjson inSync "$in_sync" \
+    --arg targetPath "$TARGET_FILE" \
+    --arg sourcePath "$source_file" \
+    '{active: $active, inSync: $inSync, targetPath: $targetPath, sourcePath: $sourcePath}'
+}
+
+action="${1:-}"
+case "$action" in
+  sync)
+    cmd_sync "${2:-$DEFAULT_SOURCE}"
+    ;;
+  remove)
+    cmd_remove
+    ;;
+  status)
+    cmd_status "${2:-$DEFAULT_SOURCE}"
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac
